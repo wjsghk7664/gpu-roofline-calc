@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>2026 로컬 LLM GPU 서버 계산기 | VRAM OOM · 예상 속도 · 한전 누진세 · 3년 TCO</title>
+  <meta name="description" content="RTX 3090, 4090, 5090, Mac Studio에서 로컬 LLM 구동 시 실제 VRAM 점유(KV 캐시+OS), 대역폭 예상 속도(tok/s), 2026 한국전력 누진세, 클라우드 3년 손익분기를 브라우저에서 즉시 계산합니다." />
+  <meta property="og:title" content="2026 로컬 LLM GPU 서버 자동 계산기 | VRAM · 속도 · 한전 누진세 · TCO" />
+  <meta property="og:description" content="설치·로그인 없이 브라우저에서 바로 계산하는 로컬 AI GPU 서버 VRAM 천장, 대역폭 속도, 2026 한전 전기요금, 3년 손익분기 도구" />
+  <meta property="og:type" content="website" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "24GB GPU(RTX 3090/4090)에서 24B~32B 모델이 32K 컨텍스트에서 OOM 나는 이유는 무엇인가요?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "모델 가중치 외에 컨텍스트 길이에 비례하는 KV 캐시(FP16 기준 8GB 이상)와 Windows 디스플레이 점유(약 3.4GB)가 함께 합산되기 때문입니다. KV 캐시를 INT8로 낮추고 Linux 헤드리스 환경을 쓰면 약 6GB 이상의 여유 VRAM을 확보할 수 있습니다."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "가정집에서 GPU 서버를 24시간 켜 두면 전기요금이 얼마나 나오나요?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "한국전력 주택용 누진제는 기존 가구 사용량 위에 서버 전력량이 얹혀 계산됩니다. 기존 380kWh 가구에 월 146kWh 서버를 추가하면 3단계(실효 약 362원/kWh)가 적용되어 월 5만 원 이상 늘어나며, 동·하계 1,000kWh 초과 시 슈퍼유저 단가(약 845.5원/kWh)가 부과됩니다."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "RTX 4060 Ti 16GB보다 중고 RTX 3090 24GB가 로컬 LLM에서 빠른 이유는 무엇인가요?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "단일 사용자 텍스트 생성 속도는 연산 코어보다 GPU 메모리 대역폭에 지배됩니다. RTX 4060 Ti 16GB의 대역폭은 288 GB/s인 반면 RTX 3090 24GB는 936 GB/s로 3.25배 넓어 토큰 생성 속도가 물리적으로 훨씬 빠릅니다."
+        }
+      }
+    ]
+  }
+  </script>
+  <style>
+    :root {
+      --stone: #EAE8E1;
+      --paper: #FFFFFF;
+      --paper-soft: #F7F6F2;
+      --ink: #131312;
+      --ink-muted: #52524E;
+      --line: #D4D1C7;
+      --orange: #D9480F;
+      --orange-bg: #FFF4ED;
+      --pass: #15803D;
+      --pass-bg: #DCFCE7;
+      --warn: #B45309;
+      --warn-bg: #FEF3C7;
+      --fail: #B91C1C;
+      --fail-bg: #FEE2E2;
+      --mono: "JetBrains Mono", "Consolas", "D2Coding", monospace;
+      --sans: "Pretendard", "Malgun Gothic", -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--stone); color: var(--ink); font-family: var(--sans); line-height: 1.55; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 18px 64px; }
+    header {
+      background: var(--ink); color: #F7F6F2; border-radius: 10px;
+      padding: 26px 28px; margin-bottom: 20px; border-left: 6px solid var(--orange);
+    }
+    .kicker {
+      font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em;
+      color: #FDBA74; text-transform: uppercase; margin-bottom: 6px;
+    }
+    header h1 { margin: 0 0 8px; font-size: clamp(22px, 3.2vw, 31px); font-weight: 800; letter-spacing: -0.02em; }
+    header p { margin: 0; color: #D4D1C7; font-size: 14.5px; max-width: 780px; }
+
+    .tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
+      border-bottom: 2px solid var(--line); padding-bottom: 12px;
+    }
+    .tab-btn {
+      appearance: none; border: 1.5px solid var(--line); background: var(--paper);
+      color: var(--ink); font-family: var(--sans); font-weight: 700; font-size: 14px;
+      padding: 10px 16px; border-radius: 7px; cursor: pointer; transition: all 0.12s ease;
+    }
+    .tab-btn:hover { border-color: var(--ink); }
+    .tab-btn.active { background: var(--ink); color: #FFF; border-color: var(--ink); }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .grid-2 { display: grid; grid-template-columns: 1.02fr 1.18fr; gap: 18px; align-items: start; }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--paper); border: 1.5px solid var(--line);
+      border-radius: 9px; padding: 20px 22px; margin-bottom: 18px;
+    }
+    .card h2 {
+      margin: 0 0 14px; font-size: 16.5px; font-weight: 800;
+      padding-bottom: 10px; border-bottom: 1.5px solid var(--stone);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .tag {
+      font-family: var(--mono); font-size: 11px; font-weight: 700;
+      padding: 3px 8px; border-radius: 4px; background: var(--paper-soft); color: var(--ink-muted);
+      border: 1px solid var(--line);
+    }
+
+    .field { margin-bottom: 13px; }
+    .field label { display: flex; justify-content: space-between; font-size: 13.5px; font-weight: 700; margin-bottom: 5px; color: var(--ink); }
+    .field small { font-weight: 400; color: var(--ink-muted); font-size: 12px; }
+    select, input[type="number"] {
+      width: 100%; padding: 9px 11px; font-size: 14px; font-family: var(--sans);
+      border: 1.5px solid #C6C2B5; border-radius: 6px; background: #FFFDF7; color: var(--ink);
+      font-weight: 600;
+    }
+    select:focus, input[type="number"]:focus { outline: none; border-color: var(--orange); background: #FFF; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    .verdict {
+      padding: 14px 16px; border-radius: 8px; font-weight: 800; font-size: 15.5px;
+      margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;
+      border: 1.5px solid transparent;
+    }
+    .verdict.pass { background: var(--pass-bg); color: var(--pass); border-color: #86EFAC; }
+    .verdict.warn { background: var(--warn-bg); color: var(--warn); border-color: #FCD34D; }
+    .verdict.fail { background: var(--fail-bg); color: var(--fail); border-color: #FCA5A5; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+    @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi {
+      background: var(--paper-soft); border: 1px solid var(--line); border-radius: 7px; padding: 12px 13px;
+    }
+    .kpi .lbl { font-size: 12px; color: var(--ink-muted); font-weight: 600; margin-bottom: 4px; }
+    .kpi .val { font-family: var(--mono); font-size: 20px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .kpi .sub { font-size: 11.5px; color: var(--ink-muted); margin-top: 3px; }
+
+    .stack-bar-wrap { margin: 14px 0 16px; }
+    .stack-bar {
+      height: 28px; width: 100%; background: #E5E4DE; border-radius: 6px;
+      overflow: hidden; display: flex; border: 1px solid var(--line);
+    }
+    .seg-w { background: #1E3A5F; }
+    .seg-kv { background: #D9480F; }
+    .seg-os { background: #64748B; }
+    .seg-ov { background: #B91C1C; }
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--ink-muted); margin-top: 7px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid var(--stone); padding: 8px 7px; text-align: left; }
+    th { background: var(--paper-soft); font-weight: 700; color: var(--ink-muted); font-size: 12px; white-space: nowrap; }
+    td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    tr.hi td { background: var(--orange-bg); font-weight: 700; }
+
+    .bar-cell { width: 88px; }
+    .mini-bar-bg { height: 10px; background: #E5E4DE; border-radius: 4px; overflow: hidden; }
+    .mini-bar-fg { height: 100%; background: #1E3A5F; border-radius: 4px; }
+
+    .code-box {
+      background: #131312; color: #E7E5DF; font-family: var(--mono); font-size: 12.5px;
+      padding: 14px 16px; border-radius: 7px; overflow-x: auto; line-height: 1.6;
+      white-space: pre; margin: 10px 0;
+    }
+    .copy-btn {
+      appearance: none; border: 1.5px solid var(--ink); background: var(--paper);
+      color: var(--ink); font-size: 12.5px; font-weight: 700; padding: 6px 12px;
+      border-radius: 5px; cursor: pointer;
+    }
+    .copy-btn:hover { background: var(--ink); color: #FFF; }
+
+    .note-box {
+      background: var(--paper-soft); border-left: 4px solid var(--ink);
+      padding: 11px 14px; font-size: 13px; color: var(--ink-muted); border-radius: 0 6px 6px 0;
+      margin-top: 10px;
+    }
+    .chart-svg { width: 100%; height: auto; display: block; background: #FCFBF8; border: 1px solid var(--line); border-radius: 7px; }
+    footer {
+      margin-top: 28px; padding-top: 16px; border-top: 1.5px solid var(--line);
+      font-size: 12.5px; color: var(--ink-muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px;
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="kicker">ROOFLINE WORKBENCH // 2026 KOREAN LOCAL AI HARDWARE CALCULATOR</div>
+    <h1>2026 로컬 LLM GPU 서버 자동 계산기</h1>
+    <p>설치·회원가입 없이 브라우저에서 바로 계산하는 VRAM 천장(OOM) · 메모리 대역폭 속도(tok/s) · 2026 한국전력 누진세 · 3년 클라우드 손익분기 · 중고/클라우드 5초 검수 도구입니다.</p>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab-btn active" data-tab="vram" role="tab">1. VRAM 천장 &amp; 예상 속도</button>
+    <button class="tab-btn" data-tab="power" role="tab">2. 2026 한전 누진세 &amp; WOL</button>
+    <button class="tab-btn" data-tab="tco" role="tab">3. 3년 TCO &amp; 클라우드 손익분기</button>
+    <button class="tab-btn" data-tab="audit" role="tab">4. 중고·클라우드 5초 검수 명령어</button>
+  </nav>
+
+  <!-- TAB 1: VRAM & ROOFLINE -->
+  <section id="tab-vram" class="panel active">
+    <div class="grid-2">
+      <div class="card">
+        <h2>하드웨어 · 모델 조건 입력 <span class="tag">실시간 자동 계산</span></h2>
+        <div class="field">
+          <label for="v-gpu">GPU / 통합 메모리 시스템 <small>공식 스펙 12종</small></label>
+          <select id="v-gpu"></select>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="v-params">전체 파라미터 (B) <small>예: 8, 24, 32, 70</small></label>
+            <input id="v-params" type="number" min="1" max="1000" step="1" value="24" />
+          </div>
+          <div class="field">
+            <label for="v-active">활성 파라미터 (B) <small>MoE만 다르게</small></label>
+            <input id="v-active" type="number" min="1" max="1000" step="1" value="24" />
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="v-quant">양자화 비트폭</label>
+            <select id="v-quant">
+              <option value="3.25">3.1비트 초경량 (3.25 bpw)</option>
+              <option value="4.60" selected>4비트 Q4 표준 (4.60 bpw)</option>
+              <option value="6.55">6비트 Q6 고정밀 (6.55 bpw)</option>
+              <option value="8.50">8비트 Q8 무손실급 (8.50 bpw)</option>
+              <option value="16.0">FP16 원본 (16.0 bpw)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="v-ctx">목표 컨텍스트 길이</label>
+            <select id="v-ctx">
+              <option value="4">4K (짧은 질의)</option>
+              <option value="8">8K (일반 문서)</option>
+              <option value="16">16K (긴 보고서)</option>
+              <option value="32" selected>32K (A4 약 40쪽)</option>
+              <option value="64">64K (코드베이스/계약서)</option>
+              <option value="128">128K (초장문)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="v-kv">KV 캐시 정밀도</label>
+            <select id="v-kv">
+              <option value="1.0">FP16 (기본값, 메모리 2배)</option>
+              <option value="0.5" selected>INT8 (표준 권장, 50% 절감)</option>
+              <option value="0.25">INT4 (초장문용, 75% 절감)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="v-os">운영체제 (OS) 환경</label>
+            <select id="v-os">
+              <option value="1.3" selected>Ubuntu 헤드리스 (1.3G)</option>
+              <option value="3.4">Windows 11 GUI (3.4G)</option>
+              <option value="1.6">Win11 + iGPU 분리 (1.6G)</option>
+              <option value="1.5">macOS 통합메모리 (1.5G)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="v-conc">동시 접속 요청 수 (명) <small>개인=1, 소규모 팀=2~5</small></label>
+          <input id="v-conc" type="number" min="1" max="32" step="1" value="1" />
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h2>계산 결과 &amp; OOM 판정 <span class="tag" id="v-gpu-spec-tag">24 GiB · 936 GB/s</span></h2>
+          <div id="v-verdict" class="verdict pass">
+            <span id="v-verdict-txt">안정 통과 (PASS)</span>
+            <span id="v-headroom-txt" style="font-family:var(--mono)">여유 +4.5 GiB</span>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="lbl">총 필요 VRAM</div>
+              <div class="val" id="v-req">19.5 GiB</div>
+              <div class="sub" id="v-tot-sub">물리 상한 24.0 GiB</div>
+            </div>
+            <div class="kpi">
+              <div class="lbl">예상 체감 속도 (75%)</div>
+              <div class="val" id="v-tps">43.3 tok/s</div>
+              <div class="sub" id="v-roof-sub">이론 상한 57.7 tok/s</div>
+            </div>
+            <div class="kpi">
+              <div class="lbl">권장 PSU / 전력제한</div>
+              <div class="val" id="v-psu">850W</div>
+              <div class="sub" id="v-pl-sub">권장 -pl 260W</div>
+            </div>
+          </div>
+
+          <div class="stack-bar-wrap">
+            <div class="stack-bar" id="v-stack-bar"></div>
+            <div class="legend" id="v-legend"></div>
+          </div>
+
+          <div class="note-box" id="v-tip"></div>
+        </div>
+
+        <div class="card">
+          <h2>동일 모델 기준 주요 GPU 예상 속도 비교 <span class="tag">단일 요청 기준</span></h2>
+          <table>
+            <thead>
+              <tr>
+                <th>GPU</th>
+                <th class="num">VRAM</th>
+                <th class="num">대역폭</th>
+                <th>판정</th>
+                <th class="num">예상 속도</th>
+                <th class="bar-cell">상대 속도</th>
+              </tr>
+            </thead>
+            <tbody id="v-comp-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: 2026 KEPCO ELECTRICITY -->
+  <section id="tab-power" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2>가정 전력량 · 서버 운영 조건 <span class="tag">2026 한전 실효 단가</span></h2>
+        <div class="field">
+          <label for="p-base">우리 집 기존 월 전기 사용량 (kWh) <small>4인 평균 350~450</small></label>
+          <input id="p-base" type="number" min="0" max="2000" step="10" value="380" />
+        </div>
+        <div class="field">
+          <label for="p-season">계절 구간 (한전 주택용 저압)</label>
+          <select id="p-season">
+            <option value="other" selected>봄·가을·겨울 (1단 200 / 2단 400 / 슈퍼유저 1,000 kWh)</option>
+            <option value="summer">여름 7~8월 (1단 300 / 2단 450 / 슈퍼유저 1,000 kWh)</option>
+          </select>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="p-idle-w">서버 유휴 소비전력 (W) <small>본체+GPU 대기</small></label>
+            <input id="p-idle-w" type="number" min="10" max="2000" step="5" value="125" />
+          </div>
+          <div class="field">
+            <label for="p-load-w">추론 부하 소비전력 (W) <small>-pl + CPU 합산</small></label>
+            <input id="p-load-w" type="number" min="20" max="3500" step="10" value="370" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="p-act-h">하루 실사용(추론) 시간 (시간/일) <small>나머지는 대기 또는 WOL 절전</small></label>
+          <input id="p-act-h" type="number" min="0.5" max="24" step="0.5" value="4" />
+        </div>
+        <div class="note-box">
+          2026년 한국전력 주택용(저압) 공식 전력량요금(120 / 214.6 / 307.3 / 동·하계 1,000kWh 초과 736.2원)에 기후환경요금(9원), 연료비조정액(5원), 부가가치세(10%), 전력산업기반기금(2.7%)을 모두 합산해 <strong>기존 사용량 대비 순증가분(한계 누진액)</strong>을 정밀 계산합니다.
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>운영 시나리오별 월 · 연간 전기요금 비교 <span class="tag" id="p-super-tag">누진 정밀 산출</span></h2>
+        <div id="p-alert" class="verdict pass">
+          <span id="p-alert-txt">WOL 절전 적용 시 연간 절감액 계산됨</span>
+          <span id="p-save-txt" style="font-family:var(--mono)"></span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>운영 시나리오</th>
+              <th class="num">월 추가 전력</th>
+              <th class="num">월 추가 요금</th>
+              <th class="num">연간 요금</th>
+            </tr>
+          </thead>
+          <tbody id="p-table-body"></tbody>
+        </table>
+        <div class="note-box" id="p-explain" style="margin-top:14px;"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: 3-YEAR TCO & CLOUD BREAK-EVEN -->
+  <section id="tab-tco" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2>장비 구매 vs 클라우드 vs 팀 구독 조건 <span class="tag">36개월 기준</span></h2>
+        <div class="field">
+          <label for="t-hw">초기 로컬 GPU 서버 도입비 (원) <small>예: 중고 3090+본체 220만</small></label>
+          <input id="t-hw" type="number" min="0" max="100000000" step="100000" value="2200000" />
+        </div>
+        <div class="field">
+          <label for="t-elec">로컬 월 예상 전기요금 (원) <small>아래 버튼으로 탭 2 계산값 연동</small></label>
+          <input id="t-elec" type="number" min="0" max="2000000" step="1000" value="16100" />
+          <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+            <button type="button" class="copy-btn" id="sync-wol">탭 2 WOL 월요금 적용</button>
+            <button type="button" class="copy-btn" id="sync-24h">탭 2 24h 월요금 적용</button>
+            <button type="button" class="copy-btn" id="sync-office">탭 2 사무실 월요금 적용</button>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="t-cloud-hr">클라우드 GPU 시간당 요금 (원)</label>
+            <input id="t-cloud-hr" type="number" min="0" max="50000" step="100" value="1400" />
+          </div>
+          <div class="field">
+            <label for="t-cloud-h">월 클라우드 사용 시간 (시간/월)</label>
+            <input id="t-cloud-h" type="number" min="0" max="720" step="5" value="120" />
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="t-ingress-gb">월 모델 다운로드 용량 (GB) <small>인스턴스 재생성 시</small></label>
+            <input id="t-ingress-gb" type="number" min="0" max="5000" step="10" value="70" />
+          </div>
+          <div class="field">
+            <label for="t-ingress-krw">GB당 다운로드 과금 (원) <small>종량제 기준 예: 70원</small></label>
+            <input id="t-ingress-krw" type="number" min="0" max="500" step="5" value="70" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="t-sub">상용 AI 팀 구독 월 비용 (원) <small>예: 5인 기준 200,000원</small></label>
+          <input id="t-sub" type="number" min="0" max="10000000" step="10000" value="200000" />
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>3년(36개월) 누적 비용 &amp; 손익분기 <span class="tag">실시간 꺾은선 차트</span></h2>
+        <div id="t-verdict" class="verdict pass">
+          <span id="t-verdict-txt">로컬 서버 유리</span>
+          <span id="t-payback-txt" style="font-family:var(--mono)"></span>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="lbl">로컬 3년 누적</div>
+            <div class="val" id="t-k-local">278만</div>
+            <div class="sub">초기 장비 + 36개월 전기</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">클라우드 3년 누적</div>
+            <div class="val" id="t-k-cloud">622만</div>
+            <div class="sub">시간당 + 모델 다운로드</div>
+          </div>
+          <div class="kpi">
+            <div class="lbl">상용 팀 구독 3년</div>
+            <div class="val" id="t-k-sub">720만</div>
+            <div class="sub" id="t-k-diff">절감액 계산</div>
+          </div>
+        </div>
+        <svg id="t-chart" class="chart-svg" viewBox="0 0 560 250" aria-label="36개월 누적 비용 손익분기 차트"></svg>
+        <div class="legend" style="margin-top:8px;">
+          <span><span class="dot" style="background:#15803D"></span>로컬 서버 누적</span>
+          <span><span class="dot" style="background:#D9480F"></span>클라우드 GPU 누적</span>
+          <span><span class="dot" style="background:#1E3A5F"></span>상용 팀 구독 누적</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: 5-SECOND HARDWARE AUDIT ONE-LINERS -->
+  <section id="tab-audit" class="panel">
+    <div class="card">
+      <h2>중고 GPU 직거래 · Windows PowerShell 1줄 점검 <button class="copy-btn" data-copy="cmd-win">명령어 복사</button></h2>
+      <p style="margin:0 0 6px;font-size:13.5px;color:var(--ink-muted)">정격 TDP 일치 여부, 유휴 스로틀링 플래그, PCIe 레인 축소(x8/x4 강등), 유휴 온도를 관리자 권한 없이 즉시 조회합니다.</p>
+      <div class="code-box" id="cmd-win">nvidia-smi --query-gpu=name,memory.total,temperature.gpu,power.draw,power.limit,power.default_limit,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_power_cap,pcie.link.gen.current,pcie.link.width.current --format=csv</div>
+    </div>
+
+    <div class="card">
+      <h2>클라우드 GPU SSH 접속 직후 5초 물리 게이트 (Linux) <button class="copy-btn" data-copy="cmd-cloud">명령어 복사</button></h2>
+      <p style="margin:0 0 6px;font-size:13.5px;color:var(--ink-muted)">수십 GB 모델을 받기 전 전력 캡, 스로틀링, 그리고 <code>free -h</code>에 가려진 실제 컨테이너 RAM 한도(cgroup v2 <code>memory.max</code>)를 먼저 확인하세요.</p>
+      <div class="code-box" id="cmd-cloud">nvidia-smi --query-gpu=index,name,power.draw,power.limit,power.default_limit,clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_thermal_slowdown,pcie.link.gen.current,pcie.link.width.current --format=csv; echo "=== CGROUP REAL RAM ==="; cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null; df -h / /dev/shm</div>
+    </div>
+
+    <div class="card">
+      <h2>가정용 발열·소음·전기요금 절감 GPU 전력 제한 (Linux) <button class="copy-btn" data-copy="cmd-pl">명령어 복사</button></h2>
+      <p style="margin:0 0 6px;font-size:13.5px;color:var(--ink-muted)">RTX 3090 기준 260W, RTX 4090 기준 320W, RTX 5090 기준 430W로 제한하면 추론 손실은 최소화하면서 피크 전력과 소음을 크게 줄일 수 있습니다.</p>
+      <div class="code-box" id="cmd-pl">sudo nvidia-smi -pm 1 &amp;&amp; sudo nvidia-smi -pl 260</div>
+    </div>
+  </section>
+
+  <!-- Optional Monetization Slot (Zero external scripts loaded by default; enable after domain approval) -->
+  <!--
+  <aside aria-label="하드웨어 참고 정보" class="card" style="margin-top:20px;">
+    AdSense / Coupang Partners 추천 장비 카드 영역 (도메인 배포 후 승인 코드 삽입)
+  </aside>
+  -->
+
+  <footer>
+    <span>2026 로컬 LLM GPU 서버 계산기 · 모든 계산은 브라우저 로컬에서 실행되며 입력 데이터는 서버로 전송되지 않습니다.</span>
+    <span>제작: karwin · 공식 하드웨어 스펙 및 2026 한국전력 요금표 기준</span>
+  </footer>
+</div>
+
+<script>
+const GPUS = [
+  { id: "rtx3060", name: "RTX 3060 12GB (단일)", vram: 12, bw: 360, tdp: 170, pl: 140, idle: 85, psu: 650, price: 350000 },
+  { id: "rtx4060ti", name: "RTX 4060 Ti 16GB (단일)", vram: 16, bw: 288, tdp: 165, pl: 140, idle: 80, psu: 650, price: 680000 },
+  { id: "rtx5060ti", name: "RTX 5060 Ti 16GB (단일)", vram: 16, bw: 448, tdp: 180, pl: 150, idle: 85, psu: 650, price: 780000 },
+  { id: "rtx3090", name: "RTX 3090 24GB (단일, 중고)", vram: 24, bw: 936, tdp: 350, pl: 260, idle: 125, psu: 850, price: 1100000 },
+  { id: "rtx4090", name: "RTX 4090 24GB (단일)", vram: 24, bw: 1008, tdp: 450, pl: 320, idle: 120, psu: 1000, price: 2800000 },
+  { id: "rtx5090", name: "RTX 5090 32GB (단일)", vram: 32, bw: 1792, tdp: 575, pl: 430, idle: 130, psu: 1200, price: 3900000 },
+  { id: "dual3090", name: "RTX 3090 24GB × 2장 (듀얼 48G)", vram: 48, bw: 1500, tdp: 700, pl: 520, idle: 180, psu: 1300, price: 2200000 },
+  { id: "dual4090", name: "RTX 4090 24GB × 2장 (듀얼 48G)", vram: 48, bw: 1620, tdp: 900, pl: 640, idle: 190, psu: 1600, price: 5600000 },
+  { id: "dual5090", name: "RTX 5090 32GB × 2장 (듀얼 64G)", vram: 64, bw: 2860, tdp: 1150, pl: 860, idle: 210, psu: 1600, price: 7800000 },
+  { id: "v100x6", name: "Tesla V100 SXM2 16GB × 6장 (96G)", vram: 96, bw: 5400, tdp: 1800, pl: 1500, idle: 340, psu: 2000, price: 4500000 },
+  { id: "m4max", name: "Mac Studio M4 Max 128GB (96G GPU)", vram: 96, bw: 546, tdp: 95, pl: 95, idle: 25, psu: 0, price: 5600000 },
+  { id: "m3ultra", name: "Mac Studio M3 Ultra 256GB (192G GPU)", vram: 192, bw: 819, tdp: 170, pl: 170, idle: 35, psu: 0, price: 8900000 }
+];
+const COMP_IDS = ["rtx4060ti", "rtx5060ti", "rtx3090", "rtx4090", "rtx5090", "dual3090"];
+
+const $ = (id) => document.getElementById(id);
+const fmtKRW = (n) => Math.round(n).toLocaleString("ko-KR") + "원";
+const fmtMan = (n) => Math.round(n / 10000).toLocaleString("ko-KR") + "만 원";
+
+// Populate GPU dropdown
+const gpuSel = $("v-gpu");
+GPUS.forEach((g) => {
+  const opt = document.createElement("option");
+  opt.value = g.id;
+  opt.textContent = g.name;
+  if (g.id === "rtx3090") opt.selected = true;
+  gpuSel.appendChild(opt);
+});
+
+// Sync active params when total params edited (unless user diverges for MoE)
+let moeDiverged = false;
+$("v-active").addEventListener("input", () => {
+  moeDiverged = Number($("v-active").value) !== Number($("v-params").value);
+  calcVRAM();
+});
+$("v-params").addEventListener("input", () => {
+  if (!moeDiverged) $("v-active").value = $("v-params").value;
+  calcVRAM();
+});
+
+function calcVRAM() {
+  const g = GPUS.find((x) => x.id === $("v-gpu").value) || GPUS[3];
+  const params = Math.max(1, Number($("v-params").value) || 24);
+  const active = Math.max(1, Math.min(params, Number($("v-active").value) || params));
+  const bpw = Number($("v-quant").value);
+  const ctxK = Number($("v-ctx").value);
+  const kvMult = Number($("v-kv").value);
+  const osGb = Number($("v-os").value);
+  const conc = Math.max(1, Number($("v-conc").value) || 1);
+
+  const weights = params * (bpw / 8.0) * 1.03;
+  const kv = (params / 24.0) * 0.25 * ctxK * kvMult * conc;
+  const req = weights + kv + osGb;
+  const headroom = g.vram - req;
+
+  const activeW = active * (bpw / 8.0) * 1.03;
+  const roof100 = headroom < 0 ? 0 : g.bw / Math.max(0.25, activeW + kv * 0.5);
+  const tps75 = roof100 * 0.75;
+
+  $("v-gpu-spec-tag").textContent = `${g.vram} GiB · ${g.bw.toLocaleString()} GB/s`;
+  $("v-req").textContent = `${req.toFixed(1)} GiB`;
+  $("v-tot-sub").textContent = `물리 상한 ${g.vram.toFixed(1)} GiB`;
+  $("v-tps").textContent = headroom < 0 ? "OOM 불가" : `${tps75.toFixed(1)} tok/s`;
+  $("v-roof-sub").textContent = headroom < 0 ? "컨텍스트/양자화 축소 필요" : `이론 상한 ${roof100.toFixed(1)} tok/s`;
+  $("v-psu").textContent = g.psu === 0 ? "통합 전원" : `${g.psu}W`;
+  $("v-pl-sub").textContent = g.psu === 0 ? `TDP ${g.tdp}W` : `권장 -pl ${g.pl}W`;
+
+  const vBox = $("v-verdict");
+  vBox.className = "verdict " + (headroom < 0 ? "fail" : (headroom < 2.0 ? "warn" : "pass"));
+  $("v-verdict-txt").textContent = headroom < 0 ? "OOM 크래시! (메모리 초과)" : (headroom < 2.0 ? "여유 부족 주의 (2 GiB 미만)" : "안정 통과 (PASS)");
+  $("v-headroom-txt").textContent = (headroom >= 0 ? "여유 +" : "초과 ") + `${headroom.toFixed(1)} GiB`;
+
+  const denom = Math.max(g.vram, req);
+  const pct = (v) => ((v / denom) * 100).toFixed(2) + "%";
+  const ov = Math.max(0, req - g.vram);
+  $("v-stack-bar").innerHTML = `
+    <div class="seg-w" style="width:${pct(weights)}" title="가중치"></div>
+    <div class="seg-kv" style="width:${pct(kv)}" title="KV 캐시"></div>
+    <div class="seg-os" style="width:${pct(osGb)}" title="OS+버퍼"></div>
+    ${ov > 0 ? `<div class="seg-ov" style="width:${pct(ov)}" title="OOM 초과"></div>` : ""}
+  `;
+  $("v-legend").innerHTML = `
+    <span><span class="dot" style="background:#1E3A5F"></span>가중치 ${weights.toFixed(1)} GiB</span>
+    <span><span class="dot" style="background:#D9480F"></span>KV 캐시 ${kv.toFixed(1)} GiB</span>
+    <span><span class="dot" style="background:#64748B"></span>OS+버퍼 ${osGb.toFixed(1)} GiB</span>
+    ${ov > 0 ? `<span style="color:#B91C1C;font-weight:700"><span class="dot" style="background:#B91C1C"></span>초과 ${ov.toFixed(1)} GiB</span>` : ""}
+  `;
+
+  let tips = [];
+  if (headroom < 0 && kvMult > 0.5) tips.push(`KV 캐시를 FP16에서 INT8로 낮추면 ${(kv * 0.5).toFixed(1)} GiB를 즉시 회수할 수 있습니다.`);
+  if (headroom < 0 && osGb > 2.0) tips.push("Windows 외장 모니터 환경 대신 Linux 헤드리스 또는 iGPU 모니터 분리를 쓰면 약 1.8~2.1 GiB를 아낄 수 있습니다.");
+  if (headroom >= 0 && tps75 < 15) tips.push("메모리 대역폭 대비 모델이 커서 체감 속도가 느릴 수 있습니다. MoE 모델이나 대역폭이 넓은 GPU를 검토하세요.");
+  if (tips.length === 0) tips.push(`현재 조합은 ${g.name}에서 안정적으로 구동됩니다. 장시간 사용 시 nvidia-smi -pl ${g.pl} 설정으로 발열과 소비전력을 줄이는 것을 권장합니다.`);
+  $("v-tip").textContent = tips.join(" ");
+
+  // Comparison table
+  const compGpus = COMP_IDS.map((id) => GPUS.find((x) => x.id === id));
+  const maxTps = Math.max(10, ...compGpus.map((cg) => cg.vram >= req ? (cg.bw / Math.max(0.25, activeW + kv * 0.5)) * 0.75 : 0));
+  $("v-comp-body").innerHTML = compGpus.map((cg) => {
+    const ok = cg.vram >= req;
+    const speed = ok ? (cg.bw / Math.max(0.25, activeW + kv * 0.5)) * 0.75 : 0;
+    const wPct = Math.min(100, (speed / maxTps) * 100);
+    return `<tr class="${cg.id === g.id ? "hi" : ""}">
+      <td>${cg.name}</td>
+      <td class="num">${cg.vram}G</td>
+      <td class="num">${cg.bw.toLocaleString()}</td>
+      <td style="color:${ok ? "#15803D" : "#B91C1C"};font-weight:700">${ok ? "PASS" : "OOM"}</td>
+      <td class="num">${ok ? speed.toFixed(1) + " tok/s" : "-"}</td>
+      <td class="bar-cell"><div class="mini-bar-bg"><div class="mini-bar-fg" style="width:${wPct.toFixed(1)}%;background:${cg.id === g.id ? "#D9480F" : "#1E3A5F"}"></div></div></td>
+    </tr>`;
+  }).join("");
+}
+
+function kepcoBill(totalKwh, summer) {
+  const t1Cap = summer ? 300 : 200;
+  const t2Cap = summer ? 450 : 400;
+  let rem = Math.max(0, totalKwh);
+  let energy = 0;
+  const t1 = Math.min(rem, t1Cap); energy += t1 * 120.0; rem -= t1;
+  const t2 = Math.min(rem, t2Cap - t1Cap); energy += t2 * 214.6; rem -= t2;
+  const t3 = Math.min(rem, 1000 - t2Cap); energy += t3 * 307.3; rem -= t3;
+  if (rem > 0) energy += rem * 736.2;
+  return (energy + totalKwh * 14.0) * 1.127;
+}
+
+let lastPowerCosts = { wol: 16100, h24: 53000, office: 22000 };
+
+function calcPower() {
+  const base = Math.max(0, Number($("p-base").value) || 0);
+  const summer = $("p-season").value === "summer";
+  const idleW = Math.max(0, Number($("p-idle-w").value) || 0);
+  const loadW = Math.max(0, Number($("p-load-w").value) || 0);
+  const actH = Math.min(24, Math.max(0, Number($("p-act-h").value) || 0));
+  const idleH = 24 - actH;
+
+  const kwh24 = ((loadW * actH + idleW * idleH) / 1000.0) * 30.0;
+  const kwhWol = ((loadW * actH + 4.0 * idleH) / 1000.0) * 30.0; // ~4W S3 sleep
+  const kwhIdleOnly = ((idleW * 24.0) / 1000.0) * 30.0;
+
+  const baseBill = kepcoBill(base, summer);
+  const cost24 = kepcoBill(base + kwh24, summer) - baseBill;
+  const costWol = kepcoBill(base + kwhWol, summer) - baseBill;
+  const costIdle = kepcoBill(base + kwhIdleOnly, summer) - baseBill;
+  const officeRate = (119.0 + 14.0) * 1.127; // 일반용(갑) 동계 기준 실효 약 149.9원
+  const costOffice = kwh24 * officeRate;
+  lastPowerCosts = { wol: Math.round(costWol), h24: Math.round(cost24), office: Math.round(costOffice) };
+
+  const superHit = (base + kwh24) > 1000;
+  const wolSaveYr = (cost24 - costWol) * 12;
+
+  const aBox = $("p-alert");
+  aBox.className = "verdict " + (superHit ? "fail" : "pass");
+  $("p-alert-txt").textContent = superHit ? "주의: 24시간 가동 시 슈퍼유저(1,000kWh+) 구간 진입!" : "WOL 절전 도입 시 연간 예상 절감액";
+  $("p-save-txt").textContent = `연 ${fmtKRW(wolSaveYr)} 절감`;
+
+  const rows = [
+    ["① 가정 24시간 상시 가동", kwh24, cost24, true],
+    ["② 가정 WOL 절전 (실사용만 기동)", kwhWol, costWol, false],
+    ["③ 질문 0회 순수 대기 (24h 유휴)", kwhIdleOnly, costIdle, false],
+    ["④ 사무실 일반용(갑) 24시간", kwh24, costOffice, false],
+  ];
+  $("p-table-body").innerHTML = rows.map(([name, kwh, cost, hi]) => `
+    <tr class="${hi ? "hi" : ""}">
+      <td>${name}</td>
+      <td class="num">${kwh.toFixed(1)} kWh</td>
+      <td class="num">${fmtKRW(cost)}</td>
+      <td class="num">${fmtKRW(cost * 12)}</td>
+    </tr>
+  `).join("");
+
+  const eff24 = kwh24 > 0 ? (cost24 / kwh24) : 0;
+  $("p-explain").innerHTML =
+    `기존 ${base} kWh 위에 24시간 서버(${kwh24.toFixed(1)} kWh)를 얹으면 총 ${(base + kwh24).toFixed(1)} kWh가 되며, 추가 전력의 실효 단가는 <strong>약 ${eff24.toFixed(1)}원/kWh</strong>입니다. ` +
+    `Wake-on-LAN 자동 절전을 적용하면 월 요금이 ${fmtKRW(cost24)}에서 <strong>${fmtKRW(costWol)}</strong>으로 내려갑니다.`;
+}
+
+function calcTCO() {
+  const hw = Math.max(0, Number($("t-hw").value) || 0);
+  const elec = Math.max(0, Number($("t-elec").value) || 0);
+  const cHr = Math.max(0, Number($("t-cloud-hr").value) || 0);
+  const cHours = Math.max(0, Number($("t-cloud-h").value) || 0);
+  const ingGb = Math.max(0, Number($("t-ingress-gb").value) || 0);
+  const ingKrw = Math.max(0, Number($("t-ingress-krw").value) || 0);
+  const sub = Math.max(0, Number($("t-sub").value) || 0);
+
+  const cloudMo = cHr * cHours + ingGb * ingKrw;
+  const local36 = hw + elec * 36;
+  const cloud36 = cloudMo * 36;
+  const sub36 = sub * 36;
+
+  const paybackCloud = (cloudMo > elec && hw > 0) ? (hw / (cloudMo - elec)) : null;
+  const localBetter = local36 <= cloud36;
+
+  $("t-verdict").className = "verdict " + (localBetter ? "pass" : "warn");
+  $("t-verdict-txt").textContent = localBetter ? "3년 기준: 로컬 서버 구매 유리" : "3년 기준: 클라우드 종량제 유리";
+  $("t-payback-txt").textContent = paybackCloud !== null && paybackCloud <= 36
+    ? `클라우드 대비 ${paybackCloud.toFixed(1)}개월 손익분기`
+    : (localBetter ? "즉시 유리" : "36개월 내 회수 불가");
+
+  $("t-k-local").textContent = fmtMan(local36);
+  $("t-k-cloud").textContent = fmtMan(cloud36);
+  $("t-k-sub").textContent = fmtMan(sub36);
+  const diffSub = sub36 - local36;
+  $("t-k-diff").textContent = diffSub >= 0 ? `구독 대비 ${fmtMan(diffSub)} 절감` : `구독이 ${fmtMan(-diffSub)} 저렴`;
+
+  // Draw crisp inline SVG chart (0..36 months)
+  const W = 560, H = 250, padL = 62, padR = 18, padT = 18, padB = 30;
+  const maxY = Math.max(1000000, local36, cloud36, sub36) * 1.1;
+  const sx = (m) => padL + (m / 36) * (W - padL - padR);
+  const sy = (v) => H - padB - (v / maxY) * (H - padT - padB);
+
+  let grid = "";
+  for (let i = 0; i <= 4; i++) {
+    const val = (maxY / 4) * i;
+    const y = sy(val);
+    grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#E5E4DE" stroke-width="1"/>`;
+    grid += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#52524E" font-family="monospace">${Math.round(val / 10000)}만</text>`;
+  }
+  for (const m of [0, 6, 12, 18, 24, 30, 36]) {
+    const x = sx(m);
+    grid += `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="#52524E" font-family="monospace">${m}개월</text>`;
+  }
+
+  const line = (fn, color, dash = "") => {
+    const pts = [];
+    for (let m = 0; m <= 36; m += 3) pts.push(`${sx(m).toFixed(1)},${sy(fn(m)).toFixed(1)}`);
+    return `<polyline fill="none" stroke="${color}" stroke-width="2.6" ${dash} points="${pts.join(" ")}"/>`;
+  };
+  let pbMarker = "";
+  if (paybackCloud !== null && paybackCloud > 0 && paybackCloud <= 36) {
+    const px = sx(paybackCloud), py = sy(hw + elec * paybackCloud);
+    pbMarker = `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5" fill="#15803D" stroke="#FFF" stroke-width="2"/>
+                <text x="${Math.min(W - 95, px + 8).toFixed(1)}" y="${Math.max(24, py - 8).toFixed(1)}" font-size="11" font-weight="700" fill="#15803D">손익분기 ${paybackCloud.toFixed(1)}개월</text>`;
+  }
+  $("t-chart").innerHTML = grid
+    + line((m) => sub * m, "#1E3A5F", 'stroke-dasharray="5,4"')
+    + line((m) => cloudMo * m, "#D9480F")
+    + line((m) => hw + elec * m, "#15803D")
+    + pbMarker;
+}
+
+// Tabs
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    $("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+
+// Copy buttons
+document.querySelectorAll(".copy-btn").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const txt = $(btn.dataset.copy).textContent;
+    try {
+      await navigator.clipboard.writeText(txt);
+      const old = btn.textContent;
+      btn.textContent = "복사 완료";
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    } catch {
+      alert("수동으로 드래그해 복사해 주세요.");
+    }
+  });
+});
+
+// Tab 2 -> Tab 3 electricity cost sync buttons
+$("sync-wol").addEventListener("click", () => { $("t-elec").value = lastPowerCosts.wol; calcTCO(); });
+$("sync-24h").addEventListener("click", () => { $("t-elec").value = lastPowerCosts.h24; calcTCO(); });
+$("sync-office").addEventListener("click", () => { $("t-elec").value = lastPowerCosts.office; calcTCO(); });
+
+// Bind inputs
+["v-gpu", "v-quant", "v-ctx", "v-kv", "v-os", "v-conc"].forEach((id) => $(id).addEventListener("input", calcVRAM));
+["p-base", "p-season", "p-idle-w", "p-load-w", "p-act-h"].forEach((id) => $(id).addEventListener("input", calcPower));
+["t-hw", "t-elec", "t-cloud-hr", "t-cloud-h", "t-ingress-gb", "t-ingress-krw", "t-sub"].forEach((id) => $(id).addEventListener("input", calcTCO));
+
+// Initial render
+calcVRAM();
+calcPower();
+calcTCO();
+</script>
+</body>
+</html>
