@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>The Hidden Cloud GPU Tax: Power Caps, Deverified Hosts, and Why I Never Rent Without a 5-Second Probe</title>
+  <meta name="description" content="After burning real time and money on marketplace GPU instances across five NVIDIA architectures, here is the exact five-second preflight routine I run before downloading a single model weight." />
+</head>
+<body>
+<article>
+  <h1>The Hidden Cloud GPU Tax: Power Caps, Deverified Hosts, and Why I Never Rent Without a 5-Second Probe</h1>
+  <h2>After burning real time and money on marketplace GPU instances across five NVIDIA architectures, here is the exact five-second preflight routine I run before downloading a single model weight.</h2>
+
+  <p>If you work on CUDA kernels or local LLM inference without a corporate H100 cluster, community GPU marketplaces look like a gift. You can rent an RTX 4090, RTX 5090, or A100 SXM4 for a fraction of hyperscaler rates and spin up test rigs in two minutes.</p>
+
+  <p>What nobody mentions in the quick-start tutorials is how often a &ldquo;cheap&rdquo; listing quietly taxes you before you run a single benchmark.</p>
+
+  <p>Over the past year, while building and profiling a C++/CUDA inference engine across Volta, Turing, Ampere, Ada, and Blackwell hardware, I kept hitting the same four failure modes on rented instances. Every one of them looked completely normal on the marketplace dashboard.</p>
+
+  <p>Here are the four traps I kept running into, with real terminal logs and the five-second check I now run on every single box before touching <code>git clone</code> or <code>huggingface-cli</code>.</p>
+
+  <h3>1. The Silent TDP Power Cap</h3>
+
+  <p>Some individual hosts clamp GPU power limits to keep their electric bill and fan noise down while still listing the card at full market price. A 575 W RTX 5090 locked to 350 W, a 450 W RTX 4090 capped at 280 W, or a 300 W Tesla V100 SXM2 pinned down to 160 W.</p>
+
+  <p>The sneaky part is that running plain <code>nvidia-smi</code> does not flag this as an error. The GPU name, VRAM total, and driver version all look healthy at a glance. You only notice 40 minutes later when your prefill numbers refuse to match the hardware roofline.</p>
+
+  <p>Here is an actual output from a 3x V100 Linux host when I ran my preflight script on it:</p>
+
+  <pre><code>[GPU0] Tesla V100-SXM2-16GB | VRAM=16384MiB | TDP=300/300W | PCIe=Gen3x16  (OK)
+[GPU1] Tesla V100-SXM2-16GB | VRAM=16384MiB | TDP=160/300W | PCIe=Gen3x16  (TDP CAPPED!)
+[GPU2] Tesla V100-PCIE-32GB | VRAM=32768MiB | TDP=250/250W | PCIe=Gen3x16  (OK)
+GATE1_FAIL: GPU1 power.limit 160.0W &lt; default_limit 300.0W (TDP capped)</code></pre>
+
+  <p>GPU1 was running at 53% of its rated default limit. In a multi-GPU Tensor Parallel run, one power-capped card drags the entire collective barrier down to its pace.</p>
+
+  <p>The rule is simple: query <code>power.limit</code> right next to <code>power.default_limit</code> and the active clock slowdown reasons (<code>sw_power_cap</code>, <code>hw_thermal_slowdown</code>, <code>hw_power_brake_slowdown</code>) on second one. If the limit is below rated TDP and you lack privileges to restore it, destroy the instance immediately.</p>
+
+  <h3>2. The &ldquo;Lowest $/hr&rdquo; Download Fee Trap</h3>
+
+  <p>When you sort a marketplace by hourly GPU price, the very top rows often carry hidden internet ingress charges (<code>inet_down_cost</code>) of $0.03 to $0.08 per gigabyte.</p>
+
+  <p>That looks tiny until you download a 70 GB open-weight checkpoint or build container.</p>
+
+  <p>Take a quick 4-hour test run with one 70 GB model download:</p>
+
+  <ul>
+    <li><strong>Bait Host A ($0.30/hr + $0.05/GB download):</strong> $1.20 compute + $0.09 disk + $3.50 download = <strong>$4.79 total</strong></li>
+    <li><strong>Honest Host B ($0.38/hr + free download):</strong> $1.52 compute + $0.06 disk + $0.00 download = <strong>$1.58 total</strong></li>
+  </ul>
+
+  <figure>
+    <img src="https://wjsghk7664.github.io/gpu-roofline-calc/articles/fig1_download_fee_trap.png" alt="Why Sorting by Lowest $/hr Backfires on a 70 GB Model Download" />
+    <figcaption>Why Sorting by Lowest $/hr Backfires on a 70 GB Model Download</figcaption>
+  </figure>
+
+  <p>Trying to save $0.08/hr tripled the real bill for that exact same four-hour job. Anytime I pull large weights, I rank offers by <em>effective total job cost</em> (<code>hourly * hours + download_gb * inet_down_cost + storage</code>), never bare $/hr.</p>
+
+  <h3>3. 8 GB Cards Masquerading as 16 GB, and &ldquo;Deverified&rdquo; Hosts</h3>
+
+  <p>Two quick filter bugs bite people constantly on automated searches:</p>
+
+  <ol>
+    <li><strong>Same GPU string, half the VRAM:</strong> Searching for <code>RTX 4060 Ti</code> or <code>RTX 5060 Ti</code> without an explicit VRAM floor mixes 8 GB cards right into 16 GB listings. Always enforce <code>gpu_ram &gt;= 15.5 GB</code> in your query.</li>
+    <li><strong><code>deverified</code> is worse than <code>unverified</code>:</strong> On marketplaces that track host verification status, <code>unverified</code> simply means a machine has not been audited yet. <code>deverified</code> means it <em>was</em> verified and later failed checks or had stability problems. Excluding <code>deverified</code> by default saved me from most mid-run PCIe drops.</li>
+  </ol>
+
+  <h3>4. <code>free -h</code> Lies Inside Containers, and PCIe Risers Lie on Spec Sheets</h3>
+
+  <p>Inside Docker containers, <code>free -h</code> routinely prints the physical host&#39;s entire memory (say, 256 GiB) even when your container cgroup is capped at 32 GiB. Load a large model into host RAM for CPU offload and the kernel OOM-killer terminates your process with <code>Killed (exit 137)</code> right when you think you have 200 GiB free. Always read <code>/sys/fs/cgroup/memory.max</code> (cgroup v2) instead.</p>
+
+  <p>Even worse, some multi-GPU boards wire a card through a riser or chipset x4 link, or drop a PCIe 5.0 card down to Gen4 speed. Worse yet, hypervisor pass-through setups sometimes report <code>[N/A]</code> for PCIe link width in <code>nvidia-smi</code>.</p>
+
+  <p>The only honest check is measuring real pinned host-to-device (H2D), device-to-host (D2H), and device-to-device (D2D) bandwidth with a 512 MiB copy probe.</p>
+
+  <figure>
+    <img src="https://wjsghk7664.github.io/gpu-roofline-calc/articles/fig2_pcie_gate_thresholds.png" alt="5-Second Pinned PCIe Bandwidth Gate Thresholds by Link Generation" />
+    <figcaption>5-Second Pinned PCIe Bandwidth Gate Thresholds by Link Generation</figcaption>
+  </figure>
+
+  <p>On a healthy Linux Tesla V100 SXM2 (PCIe 3.0 x16, 900 GB/s HBM2), a 512 MiB CUDA Driver API probe (<code>libcuda.so.1</code>, which works even on minimal containers with no <code>nvcc</code> installed) consistently measures around 13.09 GB/s H2D and 13.20 GB/s D2H over PCIe 3.0 x16, with HBM D2D right at the card&#39;s high-bandwidth ceiling. If a PCIe 5.0 x16 RTX 5090 clocks under 45 GB/s H2D/D2H, or its D2D sits below 80% of rated HBM/GDDR bandwidth, something is wrong with the host slot or thermals.</p>
+
+  <h3>The 5-Second Command You Can Paste Today</h3>
+
+  <p>Before installing a single package or pulling any model weights on a fresh SSH session, paste this:</p>
+
+  <pre><code>nvidia-smi --query-gpu=index,name,power.limit,power.default_limit,  power.draw,utilization.gpu,memory.used,memory.total,  pcie.link.gen.current,pcie.link.width.current,  clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_thermal_slowdown   --format=csv
+echo "=== REAL CGROUP RAM ==="
+cat /sys/fs/cgroup/memory.max 2&gt;/dev/null ||   cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2&gt;/dev/null
+df -h /workspace / 2&gt;/dev/null | head -n 4</code></pre>
+
+  <p>My personal reject triggers are strict:</p>
+
+  <ul>
+    <li><code>power.limit &lt; power.default_limit</code> (unless I intentionally set it myself)</li>
+    <li>Idle <code>power.draw &gt;= 100 W</code> or <code>utilization.gpu &gt; 5%</code> (someone else&#39;s zombie load or broken fan/sensor)</li>
+    <li>Any active <code>sw_power_cap</code>, <code>hw_slowdown</code>, <code>hw_thermal_slowdown</code>, or <code>hw_power_brake_slowdown</code></li>
+    <li>Unexpectedly low VRAM or degraded PCIe lane width</li>
+    <li>Cgroup <code>memory.max</code> below what my workload actually needs</li>
+  </ul>
+
+  <p>Running this takes less than five seconds and costs maybe a fraction of a cent. Skipping it routinely costs half an hour of model downloads and a polluted benchmark run.</p>
+
+  <p>I wrapped the basic telemetry check into a small MIT-licensed bash script (<a href="https://github.com/wjsghk7664/gpu-gate-lite">gpu-gate-lite</a>) on GitHub if you want a one-liner you can curl on boot: <a href="https://github.com/wjsghk7664/gpu-gate-lite">https://github.com/wjsghk7664/gpu-gate-lite</a>. Whether you use that script or write your own five-line alias, treat every rented GPU as guilty until a real five-second probe proves it healthy.</p>
+</article>
+</body>
+</html>
